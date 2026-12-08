@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ptz - go2rtc</title>
+    <style>
+        body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #111; color: #eee; }
+        header { display: flex; gap: 12px; align-items: center; padding: 10px; background: #222; }
+        select, button { font-size: 16px; padding: 6px 10px; }
+        main { display: flex; flex-wrap: wrap; gap: 16px; padding: 10px; }
+        iframe { border: 0; width: min(960px, 100%); aspect-ratio: 16 / 9; background: #000; }
+        .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px); gap: 6px; align-self: center; }
+        .pad button { font-size: 28px; padding: 0; cursor: pointer; user-select: none; }
+        .up { grid-column: 2; grid-row: 1; }
+        .left { grid-column: 1; grid-row: 2; }
+        .right { grid-column: 3; grid-row: 2; }
+        .down { grid-column: 2; grid-row: 3; }
+        #status { font-size: 14px; color: #aaa; }
+    </style>
+</head>
+<body>
+<header>
+    <label>Camera <select id="src"></select></label>
+    <span id="status"></span>
+</header>
+<main>
+    <iframe id="video" allow="autoplay"></iframe>
+    <div class="pad">
+        <button class="up" data-dir="up">&#9650;</button>
+        <button class="left" data-dir="left">&#9664;</button>
+        <button class="right" data-dir="right">&#9654;</button>
+        <button class="down" data-dir="down">&#9660;</button>
+    </div>
+</main>
+<script>
+    // If a direction is reversed on your camera, swap the numbers here.
+    const OPS = {left: 1, right: 2, up: 3, down: 4};
+    const REPEAT_MS = 350; // holding a button repeats the step
+
+    const select = document.getElementById('src');
+    const video = document.getElementById('video');
+    const status = document.getElementById('status');
+
+    function openStream() {
+        video.src = 'stream.html?src=' + encodeURIComponent(select.value);
+        history.replaceState(null, '', '?src=' + encodeURIComponent(select.value));
+    }
+
+    async function step(dir) {
+        const url = new URL('api/xiaomi/ptz', location.href);
+        url.searchParams.set('src', select.value);
+        url.searchParams.set('op', OPS[dir]);
+        const r = await fetch(url, {method: 'POST'});
+        status.textContent = r.ok ? `${dir} ok` : `${dir}: ${r.status} ${await r.text()}`;
+    }
+
+    let timer = null;
+    function start(dir) {
+        stop();
+        step(dir);
+        timer = setInterval(() => step(dir), REPEAT_MS);
+    }
+    function stop() {
+        clearInterval(timer);
+        timer = null;
+    }
+
+    document.querySelectorAll('.pad button').forEach(btn => {
+        btn.addEventListener('pointerdown', () => start(btn.dataset.dir));
+        btn.addEventListener('pointerup', stop);
+        btn.addEventListener('pointerleave', stop);
+    });
+
+    const KEYS = {ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down'};
+    document.addEventListener('keydown', e => {
+        if (KEYS[e.key] && !e.repeat) { e.preventDefault(); start(KEYS[e.key]); }
+    });
+    document.addEventListener('keyup', e => { if (KEYS[e.key]) stop(); });
+
+    fetch(new URL('api/streams', location.href)).then(r => r.json()).then(data => {
+        const wanted = new URLSearchParams(location.search).get('src');
+        for (const name of Object.keys(data).sort()) {
+            select.add(new Option(name, name, false, name === wanted));
+        }
+        select.addEventListener('change', openStream);
+        openStream();
+    });
+</script>
+</body>
+</html>

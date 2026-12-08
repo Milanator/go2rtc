@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -48,6 +49,50 @@ func Init() {
 	})
 
 	api.HandleFunc("api/xiaomi", apiXiaomi)
+	api.HandleFunc("api/xiaomi/ptz", apiPTZ)
+}
+
+// apiPTZ moves the camera one step.
+// POST /api/xiaomi/ptz?src=stream_name&op=1..4
+// The stream must be open (someone is watching), because the command
+// goes over the same P2P session as the video.
+func apiPTZ(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	query := r.URL.Query()
+
+	stream := streams.Get(query.Get("src"))
+	if stream == nil {
+		http.Error(w, "stream not found", http.StatusNotFound)
+		return
+	}
+
+	op, err := strconv.Atoi(query.Get("op"))
+	if err != nil || op < 1 || op > 4 {
+		http.Error(w, "op must be 1, 2, 3 or 4", http.StatusBadRequest)
+		return
+	}
+
+	type motor interface {
+		Motor(operation int) error
+	}
+
+	for _, conn := range stream.ActiveProducers() {
+		if m, ok := conn.(motor); ok {
+			if err = m.Motor(op); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			log.Debug().Msgf("[xiaomi] ptz src=%s op=%d", query.Get("src"), op)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+
+	http.Error(w, "stream is not active, open it first", http.StatusConflict)
 }
 
 var log zerolog.Logger

@@ -94,6 +94,23 @@ func (s *Stream) RemoveProducer(prod core.Producer) {
 	s.mu.Unlock()
 }
 
+// ActiveProducers returns connections of producers that are currently connected.
+// Used by modules that need to send control commands (e.g. PTZ) to a live source.
+func (s *Stream) ActiveProducers() []core.Producer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var conns []core.Producer
+	for _, producer := range s.producers {
+		producer.mu.Lock()
+		if producer.conn != nil {
+			conns = append(conns, producer.conn)
+		}
+		producer.mu.Unlock()
+	}
+	return conns
+}
+
 func (s *Stream) stopProducers() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

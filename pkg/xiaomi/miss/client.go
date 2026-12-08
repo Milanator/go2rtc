@@ -213,6 +213,15 @@ func (c *Client) StopMedia() error {
 	return c.WriteCommand(data)
 }
 
+// Motor sends one PTZ step to the camera.
+// operation: 1, 2 - pan (left/right), 3, 4 - tilt (up/down).
+// The exact direction mapping may differ between models.
+func (c *Client) Motor(operation int) error {
+	data := binary.BigEndian.AppendUint32(nil, cmdMotorReq)
+	data = fmt.Appendf(data, `{"operation":%d}`, operation)
+	return c.WriteCommand(data)
+}
+
 func (c *Client) StartAudio() error {
 	data := binary.BigEndian.AppendUint32(nil, cmdAudioStart)
 	return c.WriteCommand(data)

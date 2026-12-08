@@ -196,6 +196,11 @@ func (p *Producer) Start() error {
 	}
 }
 
+// Motor sends one PTZ step over the active P2P session.
+func (p *Producer) Motor(operation int) error {
+	return p.client.Motor(operation)
+}
+
 func (p *Producer) Stop() error {
 	_ = p.client.StopMedia()
 	return p.Connection.Stop()
