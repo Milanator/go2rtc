@@ -4,104 +4,211 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>ptz - go2rtc</title>
     <style>
-        body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #111; color: #eee; }
-        header { display: flex; gap: 12px; align-items: center; padding: 10px; background: #222; }
-        select, button { font-size: 16px; padding: 6px 10px; }
-        main { display: flex; flex-wrap: wrap; gap: 16px; padding: 10px; }
-        iframe { border: 0; width: min(960px, 100%); aspect-ratio: 16 / 9; background: #000; }
-        .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px); gap: 6px; align-self: center; }
-        .pad button { font-size: 28px; padding: 0; cursor: pointer; user-select: none; touch-action: none; }
+        html, body { height: 100%; }
+        body { margin: 0; display: flex; flex-direction: column; font-family: Arial, Helvetica, sans-serif; background: #111; color: #eee; }
+        header { flex: none; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 10px; background: #222; }
+        header label { cursor: pointer; user-select: none; }
+        /* columns and tile width are set by layout() so all tiles fit the screen without scrolling */
+        main { flex: 1; min-height: 0; overflow: hidden; display: grid; place-content: center; gap: 8px; padding: 8px; }
+        main.focus .tile:not(.focused) { display: none; }
+        .tile { position: relative; aspect-ratio: 16 / 9; background: #000; outline: 2px solid transparent; }
+        .tile.active { outline-color: #4a9eff; }
+        .tile > video-stream { display: block; width: 100%; height: 100%; }
+        .ptz-label { position: absolute; left: 8px; top: 40px; display: flex; align-items: center; gap: 6px;
+                     font-size: 14px; text-shadow: 0 0 3px #000; pointer-events: none; }
+        .ptz-label span { color: #aaa; }
+        .zoom { pointer-events: auto; cursor: pointer; border: 0; border-radius: 4px; background: #333c; color: #eee; font-size: 16px; padding: 2px 6px; }
+        .pad { position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+               display: grid; grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(3, 44px); gap: 4px;
+               opacity: .5; transition: opacity .2s; }
+        .pad:hover, .tile.active .pad { opacity: .9; }
+        .pad button { font-size: 20px; padding: 0; cursor: pointer; user-select: none; touch-action: none;
+                      border: 0; border-radius: 6px; background: #333; color: #eee; }
+        .pad button:active { background: #4a9eff; }
         .up { grid-column: 2; grid-row: 1; }
         .left { grid-column: 1; grid-row: 2; }
         .right { grid-column: 3; grid-row: 2; }
         .down { grid-column: 2; grid-row: 3; }
-        #status { font-size: 14px; color: #aaa; }
     </style>
 </head>
 <body>
-<header>
-    <label>Camera <select id="src"></select></label>
-    <span id="status"></span>
-</header>
-<main>
-    <iframe id="video" allow="autoplay"></iframe>
-    <div class="pad">
-        <button class="up" data-dir="up">&#9650;</button>
-        <button class="left" data-dir="left">&#9664;</button>
-        <button class="right" data-dir="right">&#9654;</button>
-        <button class="down" data-dir="down">&#9660;</button>
-    </div>
-</main>
-<script>
+<header id="cameras"></header>
+<main id="grid"></main>
+<script type="module" src="./video-stream.js"></script>
+<script type="module">
     // If a direction is reversed on your camera, swap the numbers here.
     const OPS = {left: 1, right: 2, up: 3, down: 4};
     const REPEAT_MS = 350; // holding a button repeats the step
 
-    const select = document.getElementById('src');
-    const video = document.getElementById('video');
-    const status = document.getElementById('status');
+    const header = document.getElementById('cameras');
+    const grid = document.getElementById('grid');
 
-    function openStream() {
-        video.src = 'stream.html?src=' + encodeURIComponent(select.value);
-        history.replaceState(null, '', '?src=' + encodeURIComponent(select.value));
-    }
+    /** @type {Map<string, {el: HTMLElement, start: function(string), stop: function()}>} */
+    const tiles = new Map();
+    let active = null;   // camera controlled by the keyboard
+    let keyTile = null;  // camera moved by the key that is held right now
 
-    async function step(dir) {
-        const url = new URL('api/xiaomi/ptz', location.href);
-        url.searchParams.set('src', select.value);
-        url.searchParams.set('op', OPS[dir]);
-        try {
-            const r = await fetch(url, {method: 'POST'});
-            status.textContent = r.ok ? `${dir} ok` : `${dir}: ${r.status} ${await r.text()}`;
-            return r.ok;
-        } catch (e) {
-            status.textContent = `${dir}: ${e.message}`;
-            return false;
+    function createTile(name) {
+        const el = document.createElement('div');
+        el.className = 'tile';
+        el.innerHTML = `
+            <div class="ptz-label"><button class="zoom" title="Enlarge / back to grid (Esc)">&#10530;</button><b></b><span></span></div>
+            <div class="pad">
+                <button class="up" data-dir="up">&#9650;</button>
+                <button class="left" data-dir="left">&#9664;</button>
+                <button class="right" data-dir="right">&#9654;</button>
+                <button class="down" data-dir="down">&#9660;</button>
+            </div>`;
+        el.querySelector('b').textContent = name; // textContent: a stream name is not HTML
+        const msg = el.querySelector('.ptz-label span');
+
+        const video = document.createElement('video-stream');
+        video.src = new URL('api/ws?src=' + encodeURIComponent(name), location.href);
+        el.prepend(video);
+
+        async function step(dir) {
+            const url = new URL('api/xiaomi/ptz', location.href);
+            url.searchParams.set('src', name);
+            url.searchParams.set('op', OPS[dir]);
+            try {
+                const r = await fetch(url, {method: 'POST'});
+                msg.textContent = r.ok ? `${dir} ok` : `${dir}: ${r.status} ${await r.text()}`;
+                return r.ok;
+            } catch (e) {
+                msg.textContent = `${dir}: ${e.message}`;
+                return false;
+            }
         }
+
+        // Each start/stop bumps `run`, so a loop from an older press ends by itself.
+        // The next step is scheduled only after the previous request finished,
+        // so slow responses never pile up into a queue of moves.
+        let run = 0;
+        let timer = null;
+        function start(dir) {
+            stop();
+            const id = run;
+            const tick = async () => {
+                const ok = await step(dir);
+                if (ok && id === run) timer = setTimeout(tick, REPEAT_MS);
+            };
+            tick();
+        }
+        function stop() {
+            run++;
+            clearTimeout(timer);
+            timer = null;
+        }
+
+        el.querySelectorAll('.pad button').forEach(btn => {
+            btn.addEventListener('pointerdown', () => start(btn.dataset.dir));
+            btn.addEventListener('pointerup', stop);
+            btn.addEventListener('pointerleave', stop);
+            btn.addEventListener('pointercancel', stop);
+        });
+        el.addEventListener('pointerdown', () => setActive(name));
+        el.querySelector('.zoom').addEventListener('click', () => setFocus(focused === name ? null : name));
+
+        return {el, start, stop};
     }
 
-    // Each start/stop bumps `run`, so a loop from an older press ends by itself.
-    // The next step is scheduled only after the previous request finished,
-    // so slow responses never pile up into a queue of moves.
-    let run = 0;
-    let timer = null;
-    function start(dir) {
-        stop();
-        const id = run;
-        const tick = async () => {
-            const ok = await step(dir);
-            if (ok && id === run) timer = setTimeout(tick, REPEAT_MS);
-        };
-        tick();
+    // Picks the column count that gives the biggest 16:9 tiles inside the visible area.
+    const GAP = 8; // keep in sync with main { gap; padding } in CSS
+    function layout() {
+        const n = focused ? 1 : tiles.size;
+        if (n === 0) return;
+        const w = grid.clientWidth - 2 * GAP;
+        const h = grid.clientHeight - 2 * GAP;
+        let best = {cols: 1, width: 0};
+        for (let cols = 1; cols <= n; cols++) {
+            const rows = Math.ceil(n / cols);
+            const width = Math.min((w - GAP * (cols - 1)) / cols, (h - GAP * (rows - 1)) / rows * 16 / 9);
+            if (width > best.width) best = {cols, width};
+        }
+        grid.style.gridTemplateColumns = `repeat(${best.cols}, ${Math.floor(best.width)}px)`;
     }
-    function stop() {
-        run++;
-        clearTimeout(timer);
-        timer = null;
+    new ResizeObserver(layout).observe(grid);
+
+    let focused = null; // camera shown alone over the whole area
+    function setFocus(name) {
+        if (focused) tiles.get(focused)?.el.classList.remove('focused');
+        focused = name;
+        if (focused) {
+            tiles.get(focused).el.classList.add('focused');
+            setActive(focused);
+        }
+        grid.classList.toggle('focus', !!focused);
+        layout();
     }
 
-    document.querySelectorAll('.pad button').forEach(btn => {
-        btn.addEventListener('pointerdown', () => start(btn.dataset.dir));
-        btn.addEventListener('pointerup', stop);
-        btn.addEventListener('pointerleave', stop);
-        btn.addEventListener('pointercancel', stop);
-    });
-    // keyup / pointerup never arrive when the window loses focus mid-press
-    window.addEventListener('blur', stop);
+    function setActive(name) {
+        if (active) tiles.get(active)?.el.classList.remove('active');
+        active = name;
+        if (active) tiles.get(active).el.classList.add('active');
+    }
+
+    function show(name) {
+        const tile = createTile(name);
+        tiles.set(name, tile);
+        grid.appendChild(tile.el);
+        if (!active) setActive(name);
+        layout();
+    }
+
+    function hide(name) {
+        if (focused === name) setFocus(null);
+        const tile = tiles.get(name);
+        tile.stop();
+        tile.el.remove(); // video-stream closes its connection a few seconds after removal
+        tiles.delete(name);
+        if (keyTile === tile) keyTile = null;
+        if (active === name) setActive(tiles.keys().next().value ?? null);
+        layout();
+    }
+
+    function saveUrl() {
+        const params = new URLSearchParams();
+        for (const name of tiles.keys()) params.append('src', name);
+        history.replaceState(null, '', '?' + params);
+    }
 
     const KEYS = {ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down'};
     document.addEventListener('keydown', e => {
-        if (KEYS[e.key] && !e.repeat) { e.preventDefault(); start(KEYS[e.key]); }
+        if (e.key === 'Escape' && focused) return setFocus(null);
+        if (!KEYS[e.key] || e.repeat || !active) return;
+        e.preventDefault();
+        keyTile?.stop();
+        keyTile = tiles.get(active);
+        keyTile.start(KEYS[e.key]);
     });
-    document.addEventListener('keyup', e => { if (KEYS[e.key]) stop(); });
+    document.addEventListener('keyup', e => {
+        if (!KEYS[e.key] || !keyTile) return;
+        keyTile.stop();
+        keyTile = null;
+    });
+    // keyup / pointerup never arrive when the window loses focus mid-press
+    window.addEventListener('blur', () => tiles.forEach(t => t.stop()));
 
     fetch(new URL('api/streams', location.href)).then(r => r.json()).then(data => {
-        const wanted = new URLSearchParams(location.search).get('src');
-        for (const name of Object.keys(data).sort()) {
-            select.add(new Option(name, name, false, name === wanted));
+        const names = Object.keys(data).sort();
+        const wanted = new URLSearchParams(location.search).getAll('src').filter(n => names.includes(n));
+        if (wanted.length === 0 && names.length) wanted.push(names[0]);
+
+        for (const name of names) {
+            const label = document.createElement('label');
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = wanted.includes(name);
+            box.addEventListener('change', () => {
+                box.checked ? show(name) : hide(name);
+                saveUrl();
+            });
+            label.append(box, ' ' + name);
+            header.appendChild(label);
         }
-        select.addEventListener('change', openStream);
-        openStream();
+
+        wanted.forEach(show);
+        saveUrl();
     });
 </script>
 </body>
