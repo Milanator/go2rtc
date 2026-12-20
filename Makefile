@@ -28,6 +28,15 @@ update:
 test_race_windows:
 	CGO_ENABLED=1 GOOS=windows GOARCH=amd64 go test ./... -race -timeout 15s
 
+# Double-click builds for the PTZ page, see examples/go2rtc_ptz/README.md
+.PHONY: build_ptz
+build_ptz:
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -trimpath -o go2rtc_ptz_windows_amd64.exe ./examples/go2rtc_ptz
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -trimpath -o go2rtc_ptz_mac_arm64 ./examples/go2rtc_ptz
+	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -trimpath -o go2rtc_ptz_mac_amd64 ./examples/go2rtc_ptz
+	lipo -create -output go2rtc_ptz_mac go2rtc_ptz_mac_arm64 go2rtc_ptz_mac_amd64
+	rm go2rtc_ptz_mac_arm64 go2rtc_ptz_mac_amd64
+
 define BUILD_BIN
 build_$(1):
 	CGO_ENABLED=0 GOOS=$(2) GOARCH=$(3) GOARM=$(4) go build -ldflags="-s -w" -trimpath -o $(5)
