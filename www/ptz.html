@@ -10,7 +10,7 @@
         main { display: flex; flex-wrap: wrap; gap: 16px; padding: 10px; }
         iframe { border: 0; width: min(960px, 100%); aspect-ratio: 16 / 9; background: #000; }
         .pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 64px); gap: 6px; align-self: center; }
-        .pad button { font-size: 28px; padding: 0; cursor: pointer; user-select: none; }
+        .pad button { font-size: 28px; padding: 0; cursor: pointer; user-select: none; touch-action: none; }
         .up { grid-column: 2; grid-row: 1; }
         .left { grid-column: 1; grid-row: 2; }
         .right { grid-column: 3; grid-row: 2; }
@@ -50,18 +50,33 @@
         const url = new URL('api/xiaomi/ptz', location.href);
         url.searchParams.set('src', select.value);
         url.searchParams.set('op', OPS[dir]);
-        const r = await fetch(url, {method: 'POST'});
-        status.textContent = r.ok ? `${dir} ok` : `${dir}: ${r.status} ${await r.text()}`;
+        try {
+            const r = await fetch(url, {method: 'POST'});
+            status.textContent = r.ok ? `${dir} ok` : `${dir}: ${r.status} ${await r.text()}`;
+            return r.ok;
+        } catch (e) {
+            status.textContent = `${dir}: ${e.message}`;
+            return false;
+        }
     }
 
+    // Each start/stop bumps `run`, so a loop from an older press ends by itself.
+    // The next step is scheduled only after the previous request finished,
+    // so slow responses never pile up into a queue of moves.
+    let run = 0;
     let timer = null;
     function start(dir) {
         stop();
-        step(dir);
-        timer = setInterval(() => step(dir), REPEAT_MS);
+        const id = run;
+        const tick = async () => {
+            const ok = await step(dir);
+            if (ok && id === run) timer = setTimeout(tick, REPEAT_MS);
+        };
+        tick();
     }
     function stop() {
-        clearInterval(timer);
+        run++;
+        clearTimeout(timer);
         timer = null;
     }
 
@@ -69,7 +84,10 @@
         btn.addEventListener('pointerdown', () => start(btn.dataset.dir));
         btn.addEventListener('pointerup', stop);
         btn.addEventListener('pointerleave', stop);
+        btn.addEventListener('pointercancel', stop);
     });
+    // keyup / pointerup never arrive when the window loses focus mid-press
+    window.addEventListener('blur', stop);
 
     const KEYS = {ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down'};
     document.addEventListener('keydown', e => {
